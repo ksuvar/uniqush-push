@@ -21,6 +21,8 @@ ADM:
 
 - Bugfix: A device ADM reported `Unregistered` was not removed, and not listed in `/removed`. It now is,
   with `vendorReason`.
+- Bugfix: Services sharing a `clientid` used each other's provider, so a removed device was listed under the
+  wrong service. Refreshing the access token during other pushes could also crash uniqush.
 
 Push delivery:
 
