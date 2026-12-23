@@ -23,6 +23,8 @@ ADM:
   with `vendorReason`.
 - Bugfix: Services sharing a `clientid` used each other's provider, so a removed device was listed under the
   wrong service. Refreshing the access token during other pushes could also crash uniqush.
+- Bugfix: An access token ADM rejected with `AccessTokenExpired` was used until its recorded expiry. It is now
+  replaced for the retry.
 
 Push delivery:
 

@@ -46,6 +46,8 @@ type pspLockResponse struct {
 type pspLockRequest struct {
 	psp    *push.PushServiceProvider
 	respCh chan<- *pspLockResponse
+	// rejected reports that Amazon refused psp's token. It gets no response.
+	rejected bool
 }
 
 // admCredentials are what an access token is issued for. Services can share them.
@@ -153,6 +155,14 @@ func admPspLocker(lockChan <-chan *pspLockRequest, client *http.Client) {
 		}
 
 		credentials := admCredentials{clientid, psp.FixedData["clientsecret"]}
+		if req.rejected {
+			// Not if another push has replaced it already. Emptied and not
+			// deleted, so that the copy in the database is not used again.
+			if tokens[credentials].token == psp.VolatileData["token"] {
+				tokens[credentials] = admToken{}
+			}
+			continue
+		}
 		if token, cached := tokens[credentials]; cached {
 			psp.VolatileData["token"] = token.token
 			psp.VolatileData["expire"] = token.expire
@@ -340,6 +350,8 @@ func admNewRequest(psp *push.PushServiceProvider, dp *push.DeliveryPoint, data [
 	return
 }
 
+var errADMAccessTokenExpired = errors.New("ADM returned AccessTokenExpired")
+
 type admPushFailResponse struct {
 	Reason string `json:"reason"`
 }
@@ -395,8 +407,8 @@ func admSinglePush(client *http.Client, psp *push.PushServiceProvider, dp *push.
 		case "unregistered":
 			err = push.NewUnsubscribeUpdateWithVendorReason(psp, dp, fail.Reason)
 		case "accesstokenexpired":
-			// retry would fix it.
-			err = push.NewRetryErrorWithReason(psp, dp, notif, 10*time.Second, errors.New("ADM returned AccessTokenExpired"))
+			// Push drops the token, so the retry gets a new one.
+			err = push.NewRetryErrorWithReason(psp, dp, notif, 10*time.Second, errADMAccessTokenExpired)
 		default:
 			err = push.NewErrorf("%v: %v", resp.StatusCode, fail.Reason)
 		}
@@ -418,6 +430,12 @@ func (adm *admPushService) lockPsp(psp *push.PushServiceProvider) (*push.PushSer
 	resp := <-respCh
 
 	return resp.psp, resp.err
+}
+
+// tokenRejected makes the next push request a new token, unless psp's has been
+// replaced already.
+func (adm *admPushService) tokenRejected(psp *push.PushServiceProvider) {
+	adm.pspLock <- &pspLockRequest{psp: psp, rejected: true}
 }
 
 func (adm *admPushService) notifToJSON(notif *push.Notification) ([]byte, push.Error) {
@@ -477,6 +495,9 @@ func (adm *admPushService) Push(psp *push.PushServiceProvider, dpQueue <-chan *p
 		res.Destination = dp
 		go func(dp *push.DeliveryPoint) {
 			res.MsgID, res.Err = admSinglePush(adm.client, psp, dp, data, notif)
+			if retry, ok := res.Err.(*push.RetryError); ok && retry.Reason == errADMAccessTokenExpired {
+				adm.tokenRejected(psp)
+			}
 			resQueue <- res
 			wg.Done()
 		}(dp)

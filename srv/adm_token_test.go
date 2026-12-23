@@ -20,6 +20,7 @@ type fakeAmazon struct {
 	secret    string
 	expiresIn int
 	reason    string // the failure every message gets, if any
+	rejected  string // a token Amazon no longer accepts
 	issued    int
 	used      []string // the token of each message
 }
@@ -46,6 +47,9 @@ func (f *fakeAmazon) RoundTrip(r *http.Request) (*http.Response, error) {
 		return respond(http.StatusOK, fmt.Sprintf(`{"access_token":"token-%d","expires_in":%d,"token_type":"bearer"}`, f.issued, f.expiresIn))
 	}
 	f.used = append(f.used, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+	if f.used[len(f.used)-1] == f.rejected {
+		return respond(http.StatusUnauthorized, `{"reason":"AccessTokenExpired"}`)
+	}
 	if f.reason != "" {
 		return respond(http.StatusBadRequest, fmt.Sprintf(`{"reason":%q}`, f.reason))
 	}
@@ -237,5 +241,40 @@ func TestADMTokenIsStoredWithTheProvider(t *testing.T) {
 			t.Error(result.Err)
 		}
 		a.expectTokens(c.want)
+	}
+}
+
+func TestADMRejectedTokenIsReplacedOnce(t *testing.T) {
+	a := newADMTokenTest(t, &fakeAmazon{secret: "secret", expiresIn: 3600, rejected: "stored"})
+	// As read from the database, where the token stays until it is replaced.
+	psp := a.provider("test", "secret")
+	psp.VolatileData["token"] = "stored"
+	psp.VolatileData["expire"] = fmt.Sprint(time.Now().Add(time.Hour).Unix())
+
+	if result, _ := a.push(psp); result.Err == nil {
+		t.Fatal("the rejected token was accepted")
+	} else if _, ok := result.Err.(*push.RetryError); !ok {
+		t.Fatalf("got %v, want a retry", result.Err)
+	}
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Go(func() {
+			if result, _ := a.push(psp); result == nil || result.Err != nil {
+				t.Errorf("retry failed: %+v", result)
+			}
+		})
+	}
+	wg.Wait()
+	if a.amazon.issued != 1 {
+		t.Errorf("requested %d tokens, want 1", a.amazon.issued)
+	}
+
+	// The answer to a slower push that still used the old token.
+	a.service.tokenRejected(psp)
+	if result, _ := a.push(psp); result.Err != nil {
+		t.Error(result.Err)
+	}
+	if a.amazon.issued != 1 {
+		t.Errorf("a late rejection of the old token dropped the new one")
 	}
 }

@@ -51,7 +51,11 @@ func TestADMWithSimulator(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// The second push must reuse the token, while still producing its own result.
+			// The second push must reuse the token, unless ADM rejected it, while still producing its own result.
+			tokensWanted := 1
+			if c.response.Reason == "AccessTokenExpired" {
+				tokensWanted = 2
+			}
 			for attempt := range 2 {
 				queue := make(chan *push.DeliveryPoint, 1)
 				queue <- destination
@@ -100,11 +104,11 @@ func TestADMWithSimulator(t *testing.T) {
 						t.Errorf("result = %s (%v), want %s", kind, result.Err, c.result)
 					}
 				}
-				if deliveries != 1 || updates != 1-attempt {
+				if deliveries != 1 || updates != min(1, tokensWanted-attempt) {
 					t.Errorf("deliveries=%d updates=%d on attempt %d", deliveries, updates, attempt)
 				}
 			}
-			if tokens, messages := server.Counts(); tokens != 1 || messages != 2 {
+			if tokens, messages := server.Counts(); tokens != tokensWanted || messages != 2 {
 				t.Errorf("token exchanges=%d messages=%d", tokens, messages)
 			}
 		})
